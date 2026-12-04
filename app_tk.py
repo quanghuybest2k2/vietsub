@@ -34,6 +34,23 @@ import shutil
 import qtawesome as qta
 
 
+# VieNeu v3 Turbo preset voices exposed in the GUI: (translation key, voice id).
+# Voice ids are the canonical names from vieneu/assets/voices_v3_turbo.json.
+VOICE_OPTIONS = [
+    ("voice_ngoc_huyen", "Ngọc Huyền"),
+    ("voice_ngoc_linh", "Ngọc Linh"),
+    ("voice_truc_ly", "Trúc Ly"),
+    ("voice_my_duyen", "Mỹ Duyên"),
+    ("voice_mai_anh", "Mai Anh"),
+    ("voice_xuan_vinh", "Xuân Vĩnh"),
+    ("voice_thai_son", "Thái Sơn"),
+    ("voice_duc_tri", "Đức Trí"),
+    ("voice_hai_dang", "Hải Đăng"),
+    ("voice_quang_son", "Quang Sơn"),
+]
+DEFAULT_VOICE = "Ngọc Huyền"
+
+
 # Load translations from JSON files
 def load_translations():
     """Load translation files from lang directory"""
@@ -1078,21 +1095,7 @@ class AppTk(QMainWindow):
 
         # Voice combobox (VieNeu v3 Turbo voices)
         self.voice_combo = QComboBox()
-        self.voice_combo.addItems(
-            [
-                self.t("voice_ngoc_lan"),
-                self.t("voice_ngoc_linh"),
-                self.t("voice_truc_ly"),
-                self.t("voice_my_duyen"),
-                self.t("voice_xuan_vinh"),
-                self.t("voice_thai_son"),
-                self.t("voice_gia_bao"),
-                self.t("voice_duc_tri"),
-                self.t("voice_trong_huu"),
-                self.t("voice_binh_an"),
-            ]
-        )
-        self.voice_combo.setCurrentIndex(0)  # Default: Ngọc Lan
+        self._populate_voice_combo()
         self.voice_combo.setMaxVisibleItems(10)
         self.voice_combo.setFont(QFont("Segoe UI", 9))
         self.voice_combo.setFixedHeight(36)
@@ -2093,24 +2096,9 @@ class AppTk(QMainWindow):
         )
         self.model_combo.setCurrentIndex(current_model_index)
 
-        # Update voice combobox items (VieNeu voices)
-        current_voice_index = self.voice_combo.currentIndex()
-        self.voice_combo.clear()
-        self.voice_combo.addItems(
-            [
-                self.t("voice_ngoc_lan"),
-                self.t("voice_ngoc_linh"),
-                self.t("voice_truc_ly"),
-                self.t("voice_my_duyen"),
-                self.t("voice_xuan_vinh"),
-                self.t("voice_thai_son"),
-                self.t("voice_gia_bao"),
-                self.t("voice_duc_tri"),
-                self.t("voice_trong_huu"),
-                self.t("voice_binh_an"),
-            ]
-        )
-        self.voice_combo.setCurrentIndex(current_voice_index)
+        # Update voice combobox items (VieNeu voices), keeping the selected voice
+        current_voice = self.voice_combo.currentData()
+        self._populate_voice_combo(current_voice)
 
         # Update button text based on current state
         current_btn_text = self.start_btn.text()
@@ -2313,6 +2301,19 @@ class AppTk(QMainWindow):
         self.log.append(f"{self.t('starting_export')}\n")
         self._launch_job(worker_process_export_srt, input_path)
 
+    def _populate_voice_combo(self, selected_voice: str = None):
+        """Fill the voice combobox with localized labels and canonical voice ids.
+
+        Args:
+            selected_voice: Voice id to select; defaults to DEFAULT_VOICE.
+        """
+        self.voice_combo.clear()
+        for label_key, voice_id in VOICE_OPTIONS:
+            self.voice_combo.addItem(self.t(label_key), voice_id)
+
+        index = self.voice_combo.findData(selected_voice or DEFAULT_VOICE)
+        self.voice_combo.setCurrentIndex(index if index >= 0 else 0)
+
     def start_voiceover(self):
         """Start creating voiceover video with Vietnamese TTS"""
         input_path = self.entry.text()
@@ -2328,10 +2329,8 @@ class AppTk(QMainWindow):
         self.log.clear()
         self.log.append(f"{self.t('voiceover_starting')}\n")
 
-        # Read selected voice from UI (VieNeu v3 Turbo voices)
-        # Format: "Ngọc Lan (Nữ - Dịu dàng)" → extract "Ngọc Lan"
-        selected_label = self.voice_combo.currentText()
-        selected_voice = selected_label.split(" (")[0] if " (" in selected_label else "Ngọc Lan"
+        # Canonical voice id stored next to the localized label
+        selected_voice = self.voice_combo.currentData() or DEFAULT_VOICE
 
         self._launch_job(worker_process_voiceover, input_path, (selected_voice,))
 

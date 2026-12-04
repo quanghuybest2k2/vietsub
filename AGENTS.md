@@ -77,7 +77,7 @@ app_tk.py (PySide6 GUI) ──spawns subprocess──► main.py (CLI + core log
 | `--language en\|ja\|zh\|ko\|th\|id`                              | Source language (default: en)                          |
 | `--model tiny\|base\|small\|medium\|large\|turbo`                | Whisper model size (`turbo` = large-v3-turbo)          |
 | `--device auto\|cuda\|cpu`                                       | Inference device (default: config, `auto`)             |
-| `--voice Ngọc Lan\|Ngọc Linh\|Trúc Ly\|Mỹ Duyên\|Xuân Vĩnh\|...` | VieNeu v3 Turbo TTS voice (default: Ngọc Lan)          |
+| `--voice Ngọc Huyền\|Ngọc Linh\|Trúc Ly\|Mỹ Duyên\|Xuân Vĩnh\|...` | VieNeu v3 Turbo TTS voice (default: Ngọc Huyền)         |
 
 ## Translation Pipeline (fallback chain)
 

@@ -47,6 +47,18 @@ from src.translator import (
 
 PROJECT_DIR = Path(__file__).resolve().parent
 
+# VieNeu v3 Turbo preset voices (kept in sync with
+# vieneu/assets/voices_v3_turbo.json). The library retires voices between
+# releases, so voiceover also validates the name at runtime and falls back.
+_DEFAULT_TTS_VOICE = "Ngọc Huyền"
+_VOICE_CHOICES = [
+    "Ngọc Huyền", "Ngọc Trân", "Ngọc Linh", "Trúc Ly", "Mai Anh", "Thùy Dung",
+    "Đoan Trang", "Thục Đoan", "Mỹ Duyên", "Quỳnh Anh", "Kim Thanh",
+    "Hải Đăng", "Thiện Minh", "Quang Sơn", "Thiền Tâm Đức", "Adam bựa", "Adam",
+    "Minh Đức", "Phạm Tuyên", "Thái Sơn", "Xuân Vĩnh", "Thanh Bình",
+    "Minh Triết", "Đức Trí", "Quốc Tuấn",
+]
+
 
 def get_ffmpeg_exe() -> str:
     """Return an ffmpeg executable: PATH first, then the imageio-ffmpeg bundle.
@@ -211,10 +223,10 @@ class VietnameseSubtitleGenerator:
         self.is_paused = False
 
         # TTS voice setting (default: female Vietnamese voice using VieNeu v3 Turbo)
-        self.tts_voice = "Ngọc Lan"  # Female, soft/gentle (default v3 voice)
+        self.tts_voice = _DEFAULT_TTS_VOICE  # Female, natural reading voice
         # Available VieNeu v3 Turbo voices:
-        # Female: Ngọc Lan (default), Ngọc Linh, Trúc Ly, Mỹ Duyên
-        # Male: Xuân Vĩnh, Thái Sơn, Gia Bảo, Đức Trí, Trọng Hữu, Bình An
+        # Female: Ngọc Huyền (default), Ngọc Trân, Ngọc Linh, Trúc Ly, Mai Anh, ...
+        # Male: Hải Đăng, Thiện Minh, Quang Sơn, Xuân Vĩnh, Thái Sơn, ...
 
         # TTS temperature: controls creativity/randomness in voice generation
         # Range: 0.0-1.5. Higher = more expressive but may have artifacts.
@@ -1203,15 +1215,10 @@ class VietnameseSubtitleGenerator:
         """
         try:
             from vieneu import Vieneu
-            from vieneu_utils.phonemize_text import (
-                phonemize_text_with_emotions,
-            )
             import pydub  # noqa: F401  (used by the mixing helpers)
         except ImportError as e:
             logger.error(f"Missing required library: {e}")
-            logger.error(
-                "Please install: pip install vieneu pydub --extra-index-url https://pnnbao97.github.io/llama-cpp-python-v0.3.16/cpu/"
-            )
+            logger.error("Please install: pip install vieneu pydub")
             return False
 
         try:
@@ -1246,131 +1253,96 @@ class VietnameseSubtitleGenerator:
                 logger.info("Initializing VieNeu TTS v3 Turbo engine...")
                 tts = Vieneu()  # Auto-detects GPU/CPU, defaults to v3 Turbo
 
-                # Resolve the preset voice once for all segments
-                voice_data = tts.get_preset_voice(self.tts_voice)
+                # Resolve the preset voice once for all segments. VieNeu retires
+                # and renames voices between releases, so never hard-fail here:
+                # warn and fall back to the built-in default instead.
+                voice = tts.resolve_voice_name(self.tts_voice)
+                if voice is None:
+                    available = [name for _, name in tts.list_preset_voices()]
+                    fallback = tts.resolve_voice_name(_DEFAULT_TTS_VOICE)
+                    if fallback is None and available:
+                        fallback = available[0]
+                    if fallback is None:
+                        logger.error("No VieNeu preset voices are available")
+                        return False
+                    logger.warning(
+                        f"Voice '{self.tts_voice}' is not available in the installed "
+                        f"VieNeu version. Using '{fallback}' instead. "
+                        f"Available: {available}"
+                    )
+                    voice = fallback
+                elif voice != self.tts_voice:
+                    logger.info(
+                        f"VieNeu voice alias '{self.tts_voice}' → '{voice}'"
+                    )
 
-                # Check if GPU batch engine is available (PyTorch backend)
-                can_batch = (
-                    hasattr(tts, "backend") and tts.backend == "pytorch"
-                    and hasattr(tts, "engine") and tts.engine is not None
+                # Collect valid segments and synthesize them with the official
+                # batched API (works on both GPU/PyTorch and CPU/ONNX).
+                indexed_texts = [
+                    (i, segment["text"].strip())
+                    for i, segment in enumerate(segments)
+                    if segment["text"].strip()
+                ]
+                total_valid = len(indexed_texts)
+                batch_size = max(
+                    1, int(self.config.get("tts", {}).get("batch_size", 32))
+                )
+                generated = 0
+
+                logger.info(
+                    f"Generating TTS for {total_valid} segments "
+                    f"(backend: {getattr(tts, 'backend', 'unknown')}, "
+                    f"batch_size={batch_size})..."
                 )
 
-                if can_batch:
-                    logger.info(
-                        "GPU detected — using V3TurboBatchEngine "
-                        "for accelerated TTS generation"
-                    )
+                for batch_start in range(0, total_valid, batch_size):
+                    batch_items = indexed_texts[batch_start:batch_start + batch_size]
+                    texts = [text for _, text in batch_items]
                     try:
-                        from vieneu.v3_turbo_serve import V3TurboBatchEngine
-
-                        batch_engine = V3TurboBatchEngine(tts.engine)
-                        ref_codes = voice_data.get("codes")
-                        voice_token_id = voice_data.get("reserved_id")
-
-                        # Collect valid segments
-                        valid_batches = []
-                        for i, segment in enumerate(segments):
-                            text = segment["text"].strip()
-                            if text:
-                                valid_batches.append((i, text))
-
-                        total_valid = len(valid_batches)
-                        batch_size = int(self.config.get("tts", {}).get("batch_size", 32))
-                        generated = 0
-
-                        logger.info(
-                            f"Generating TTS for {total_valid} segments "
-                            f"in batches of {batch_size}..."
+                        wavs = tts.infer_batch(
+                            texts,
+                            voice=voice,
+                            temperature=self.tts_temperature,
+                            batch_size=batch_size,
+                            apply_watermark=False,
                         )
-
-                        for batch_start in range(0, total_valid, batch_size):
-                            batch_end = min(batch_start + batch_size, total_valid)
-                            batch_items = valid_batches[batch_start:batch_end]
-
-                            # Pre-phonemize for this batch
-                            requests = []
-                            for idx, text in batch_items:
-                                phonemes = phonemize_text_with_emotions(text)
-                                requests.append({
-                                    "phonemes": phonemes,
-                                    "ref_codes": ref_codes,
-                                    "voice_token_id": voice_token_id,
-                                })
-
-                            try:
-                                wavs = batch_engine.generate_batch(
-                                    requests,
-                                    temperature=self.tts_temperature,
-                                    max_new_frames=300,
-                                )
-                                for (idx, _), wav in zip(batch_items, wavs):
-                                    if len(wav) > 0:
-                                        output_path = os.path.join(
-                                            temp_dir, f"tts_{idx}.wav"
-                                        )
-                                        tts.save(wav, output_path)
-                                        generated += 1
-                            except Exception as e:
-                                logger.warning(
-                                    f"Batch failed at group "
-                                    f"{batch_start // batch_size + 1}: {e}. "
-                                    "Falling back to individual..."
-                                )
-                                for idx, text in batch_items:
-                                    try:
-                                        output_path = os.path.join(
-                                            temp_dir, f"tts_{idx}.wav"
-                                        )
-                                        audio = tts.infer(
-                                            text,
-                                            voice=self.tts_voice,
-                                            temperature=self.tts_temperature,
-                                        )
-                                        tts.save(audio, output_path)
-                                        generated += 1
-                                    except Exception as e2:
-                                        logger.warning(
-                                            f"Failed TTS for segment {idx}: {e2}"
-                                        )
-
-                        logger.info(
-                            f"Batch TTS: {generated}/{total_valid} segments"
-                        )
-
                     except Exception as e:
                         logger.warning(
-                            f"Batch engine init failed: {e}. "
-                            "Falling back to sequential..."
+                            f"Batch TTS failed at group "
+                            f"{batch_start // batch_size + 1}: {e}. "
+                            "Falling back to individual segments..."
                         )
-                        can_batch = False
+                        wavs = []
+                        for text in texts:
+                            try:
+                                wavs.append(
+                                    tts.infer(
+                                        text,
+                                        voice=voice,
+                                        temperature=self.tts_temperature,
+                                        apply_watermark=False,
+                                    )
+                                )
+                            except Exception as e2:
+                                logger.warning(
+                                    f"Failed TTS for text '{text[:40]}': {e2}"
+                                )
+                                wavs.append(None)
 
-                if not can_batch:
-                    # Sequential TTS (CPU/ONNX or fallback)
-                    logger.info(
-                        f"Sequential TTS (backend: "
-                        f"{getattr(tts, 'backend', 'unknown')})"
-                    )
-                    for i, segment in enumerate(
-                        tqdm(segments, desc="Generating TTS Audio", mininterval=1.0)
-                    ):
-                        text = segment["text"].strip()
-                        if not text:
-                            continue
-                        output_path = os.path.join(temp_dir, f"tts_{i}.wav")
-                        if os.path.exists(output_path):
-                            continue  # already produced by the batch engine
-                        try:
-                            audio = tts.infer(
-                                text,
-                                voice=self.tts_voice,
-                                temperature=self.tts_temperature,
-                            )
-                            tts.save(audio, output_path)
-                        except Exception as e:
+                    for (idx, _), wav in zip(batch_items, wavs):
+                        if wav is None or len(wav) == 0:
                             logger.warning(
-                                f"Failed TTS for segment {i}: {e}"
+                                f"Empty TTS audio for segment {idx}"
                             )
                             continue
+                        tts.save(
+                            wav, os.path.join(temp_dir, f"tts_{idx}.wav")
+                        )
+                        generated += 1
+
+                logger.info(
+                    f"TTS generated for {generated}/{total_valid} segments"
+                )
 
                 # Cleanup VieNeu TTS
                 tts.close()
@@ -1739,12 +1711,6 @@ def prepare_srt_dir(path: str = "srt", clean: bool = False) -> Path:
     return srt_dir
 
 
-_VOICE_CHOICES = [
-    "Ngọc Lan", "Ngọc Linh", "Trúc Ly", "Mỹ Duyên",
-    "Xuân Vĩnh", "Thái Sơn", "Gia Bảo", "Đức Trí", "Trọng Hữu", "Bình An",
-]
-
-
 _VOICE_CHAR_MAP = str.maketrans({"Đ": "D", "đ": "d"})
 
 
@@ -1758,7 +1724,7 @@ _VOICE_ASCII_MAP: dict[str, str] = {_ascii_voice_key(v): v for v in _VOICE_CHOIC
 
 
 def _normalize_voice(name: str) -> str:
-    """Normalize voice name, accepting ASCII fallback (e.g. 'Ngoc Lan' -> 'Ngọc Lan')."""
+    """Normalize voice name, accepting ASCII fallback (e.g. 'Ngoc Huyen' -> 'Ngọc Huyền')."""
     if name in _VOICE_CHOICES:
         return name
     key = _ascii_voice_key(name)
@@ -1841,9 +1807,9 @@ def main():
         "--voice",
         dest="voice",
         type=_normalize_voice,
-        default="Ngọc Lan",
+        default=_DEFAULT_TTS_VOICE,
         metavar="VOICE",
-        help=f"VieNeu v3 Turbo TTS voice. Also accepts ASCII (e.g., 'Ngoc Lan'). Default: Ngọc Lan",
+        help=f"VieNeu v3 Turbo TTS voice. Also accepts ASCII (e.g., 'Ngoc Huyen'). Default: {_DEFAULT_TTS_VOICE}",
     )
 
     args = parser.parse_args()
